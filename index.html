@@ -77,6 +77,9 @@
         let torchOn = false;
         // Retail barcode formats only — restricting these massively improves iOS decode reliability & speed.
         const RETAIL_FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
+
+        // Text from Discogs or the Google Sheet is escaped before it is placed in HTML.
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
     </script>
 
     <!-- Background Accents -->
@@ -385,6 +388,10 @@
                 showToast("Both keys are required.", "warning");
                 return;
             }
+            if (!/^https:\/\//i.test(gUrl)) {
+                showToast("The Google Web App URL must start with https://", "warning");
+                return;
+            }
 
             localStorage.setItem('vinyl_google_url', gUrl);
             localStorage.setItem('vinyl_discogs_token', dToken);
@@ -407,7 +414,10 @@
             };
             
             toast.className = `toast-enter flex items-center p-4 rounded-2xl shadow-xl border text-white ${colors[type]}`;
-            toast.innerHTML = `<span class="text-sm font-medium">${message}</span>`;
+            const text = document.createElement('span');
+            text.className = 'text-sm font-medium';
+            text.textContent = message;
+            toast.appendChild(text);
             
             container.appendChild(toast);
             setTimeout(() => {
@@ -469,19 +479,26 @@
             if (!YOUR_DISCOGS_TOKEN) {
                 showToast("Please add your Discogs API Token in Settings.", "error");
                 switchTab('settings');
-                return null;
+                return undefined;
             }
 
-            const searchType = isBarcode ? `barcode=${query}` : `q=${encodeURIComponent(query)}`;
-            const url = `https://api.discogs.com/database/search?${searchType}&token=${YOUR_DISCOGS_TOKEN}`;
+            const searchType = isBarcode ? `barcode=${encodeURIComponent(query)}` : `q=${encodeURIComponent(query)}`;
+            const url = `https://api.discogs.com/database/search?${searchType}&token=${encodeURIComponent(YOUR_DISCOGS_TOKEN)}`;
             
             try {
                 showToast("Searching Discogs...", "info");
                 const response = await fetch(url);
+                if (!response.ok) {
+                    showToast(response.status === 401 ? "Discogs rejected your API token. Check it in Settings."
+                        : response.status === 429 ? "Discogs is busy. Wait a minute, then try again."
+                        : "Discogs search failed. Try again.", "error");
+                    return undefined;
+                }
                 const data = await response.json();
                 return (data.results && data.results.length > 0) ? data.results : null;
             } catch (error) {
-                return null;
+                showToast("Couldn't reach Discogs. Check your connection.", "error");
+                return undefined;
             }
         }
 
@@ -490,7 +507,7 @@
             if (!query) return;
             const results = await fetchFromDiscogs(query, false);
             if (results) displaySearchResults(results);
-            else showToast("No records found.", "warning");
+            else if (results === null) showToast("No records found.", "warning");
         }
 
         function displaySearchResults(results) {
@@ -498,9 +515,9 @@
             container.innerHTML = '<h3 class="font-semibold text-sm text-slate-400 px-2 mt-4">Top Results</h3>';
             
             results.slice(0, 3).forEach(release => {
-                let parts = release.title.split(' - ');
+                let parts = String(release.title || '').split(' - ');
                 let artist = parts[0] || "Unknown";
-                let album = parts[1] || release.title;
+                let album = parts.slice(1).join(' - ') || release.title;
 
                 const card = document.createElement('div');
                 card.className = "glass p-3 rounded-2xl flex items-center gap-4 active:scale-95 transition-transform cursor-pointer border border-slate-700/50";
@@ -510,11 +527,11 @@
                 let format = (release.format && release.format[0]) || (release.formats && release.formats[0]) || 'Vinyl';
 
                 card.innerHTML = `
-                    <img src="${thumb}" class="w-16 h-16 rounded-lg object-cover shadow">
+                    <img src="${esc(thumb)}" class="w-16 h-16 rounded-lg object-cover shadow">
                     <div class="flex-1 min-w-0">
-                        <p class="font-bold text-sm truncate text-white">${album}</p>
-                        <p class="text-xs text-indigo-400 truncate">${artist}</p>
-                        <p class="text-[10px] text-slate-400 mt-1">${release.year || 'Unknown Year'} • ${format}</p>
+                        <p class="font-bold text-sm truncate text-white">${esc(album)}</p>
+                        <p class="text-xs text-indigo-400 truncate">${esc(artist)}</p>
+                        <p class="text-[10px] text-slate-400 mt-1">${esc(release.year || 'Unknown Year')} • ${esc(format)}</p>
                     </div>
                     <div class="w-8 h-8 rounded-full bg-slate-800 flex items-center justify-center text-indigo-400">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
@@ -724,7 +741,7 @@
                 const duplicate = collectionData.find(item => String(item[1]) === String(results[0].id));
                 if (duplicate) showToast(`Warning: Already in your ${duplicate[11] || 'Library'}!`, 'warning');
                 displaySearchResults(results);
-            } else {
+            } else if (results === null) {
                 openManualOverride();
                 showToast(`Barcode not found on Discogs. Please enter manually.`, 'warning');
             }
@@ -793,21 +810,26 @@
         }
 
         // --- STREAMING_CHUNK:Implementing Database submission... ---
+        function resetRecordFields() {
+            document.getElementById('form-notes').value = '';
+            document.getElementById('form-vinyl-cond').value = 'M';
+            document.getElementById('form-sleeve-cond').value = 'M';
+            document.getElementById('form-status').value = 'Collection';
+        }
+
         function openManualOverride() {
             currentRelease = {}; 
             document.getElementById('form-artist').value = '';
             document.getElementById('form-album').value = '';
             document.getElementById('form-year').value = '';
-            document.getElementById('form-notes').value = '';
-            document.getElementById('form-vinyl-cond').value = 'M';
-            document.getElementById('form-sleeve-cond').value = 'M';
-            document.getElementById('form-status').value = 'Collection';
+            resetRecordFields();
             document.getElementById('form-thumb').src = 'https://placehold.co/400x400/1e293b/ffffff?text=Custom';
             openModal('form-modal');
         }
 
         function prepFormFromAPI(release, artist, album) {
             currentRelease = release;
+            resetRecordFields();
             document.getElementById('form-artist').value = artist;
             document.getElementById('form-album').value = album;
             document.getElementById('form-year').value = release.year || '';
@@ -815,7 +837,7 @@
             openModal('form-modal');
         }
 
-        function submitToGoogleSheet() {
+        async function submitToGoogleSheet() {
             if (!YOUR_GOOGLE_WEB_APP_URL) {
                 showToast("Please add your Google Web App URL in Settings.", "error");
                 return;
@@ -859,29 +881,33 @@
                 status: document.getElementById('form-status').value
             };
 
+            const submitted = currentRelease; // the form may be reused while we wait
+            const resetButton = () => { btn.innerHTML = '<span>Save Record</span>'; btn.disabled = false; };
+
             try {
-                // Fire and forget no-cors request
-                fetch(YOUR_GOOGLE_WEB_APP_URL, {
+                // no-cors: the reply can't be read, but a network failure still throws.
+                await fetch(YOUR_GOOGLE_WEB_APP_URL, {
                     method: 'POST',
                     mode: 'no-cors',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify(payload)
                 });
-                
-                setTimeout(() => {
-                    showToast(`Successfully added to ${payload.status}!`, 'success');
-                    closeModal('form-modal');
-                    clearSearchUI();
-                    btn.innerHTML = '<span>Save Record</span>';
-                    btn.disabled = false;
-                    fetchCollection(true); // background update
-                }, 1000); // 1 sec fake load to ensure Google receives it
-                
             } catch (error) {
-                showToast("Failed to connect.", "error");
-                btn.innerHTML = '<span>Save Record</span>';
-                btn.disabled = false;
+                showToast("Couldn't reach your sheet, so the record may not be saved. Check your connection and try again.", "error");
+                resetButton();
+                return;
             }
+
+            // Read the sheet back to confirm the record really arrived.
+            const synced = await fetchCollection(true);
+            const arrived = synced && collectionData.some(row => String(row[1]) === payload.releaseId);
+            if (arrived) showToast(`Successfully added to ${payload.status}!`, 'success');
+            else showToast("Sent, but it isn't showing in your sheet yet. Check your Library before saving it again.", 'warning');
+            if (currentRelease === submitted) {
+                closeModal('form-modal');
+                clearSearchUI();
+            }
+            resetButton();
         }
 
         // --- STREAMING_CHUNK:Implementing Database Fetch and UI Rendering... ---
@@ -902,6 +928,7 @@
             try {
                 const response = await fetch(YOUR_GOOGLE_WEB_APP_URL);
                 const data = await response.json();
+                if (!Array.isArray(data)) throw new Error('Unexpected reply from the sheet');
                 
                 data.shift(); // Remove header
                 const cleanData = data.filter(row => row[2] && String(row[2]).trim() !== '' && row[3] && String(row[3]).trim() !== '');
@@ -916,9 +943,12 @@
                     renderCollection();
                     renderStats();
                 }
+                return true;
             } catch (error) {
                 document.getElementById('sync-status').textContent = 'Error';
                 document.getElementById('sync-status').classList.remove('animate-pulse');
+                showToast("Couldn't load your library. Check the Google Web App URL and your connection.", "error");
+                return false;
             } finally {
                 if (!isBackground) document.getElementById('collection-loading').classList.add('hidden');
             }
@@ -942,8 +972,6 @@
         function renderStats() {
             const panel = document.getElementById('stats-panel');
             if (!panel) return;
-            const esc = s => String(s).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-
             const owned = collectionData.filter(r => (r[11] || 'Collection') === 'Collection');
             const wishlist = collectionData.filter(r => r[11] === 'Wishlist');
 
@@ -1022,15 +1050,15 @@
             collectionData.forEach(row => { if (row[9] && row[9] !== "Unknown") genres.add(row[9]); });
 
             const container = document.getElementById('filter-container');
-            const baseButtons = container.innerHTML.split('<!-- Genre chips will be injected here -->')[0];
-            let genreChips = '<!-- Genre chips will be injected here -->';
-            
-            Array.from(genres).sort().forEach(genre => {
-                const safeGenre = genre.replace(/'/g, "\\'");
-                genreChips += `<button onclick="applyFilter('${safeGenre}')" class="filter-btn whitespace-nowrap px-4 py-2 rounded-full text-sm font-medium bg-slate-800 text-slate-300 transition-colors border border-slate-700">${genre}</button>`;
+            container.querySelectorAll('.genre-chip').forEach(chip => chip.remove());
+            Array.from(genres).map(String).sort().forEach(genre => {
+                const chip = document.createElement('button');
+                chip.className = 'filter-btn genre-chip';
+                chip.textContent = genre;
+                chip.onclick = () => applyFilter(genre);
+                container.appendChild(chip);
             });
 
-            container.innerHTML = baseButtons + genreChips;
             updateFilterUI();
         }
 
@@ -1042,10 +1070,12 @@
 
         function updateFilterUI() {
             document.querySelectorAll('.filter-btn').forEach(btn => {
-                if (btn.innerText === currentFilter || (currentFilter === 'Collection' && btn.innerText === 'Owned') || (currentFilter === 'All' && btn.innerText === 'All')) {
-                    btn.className = "filter-btn active whitespace-nowrap px-4 py-2 rounded-full text-sm font-medium bg-indigo-600 text-white transition-colors";
+                const label = btn.textContent.trim();
+                const genreChip = btn.classList.contains('genre-chip') ? ' genre-chip' : '';
+                if (label === currentFilter || (currentFilter === 'Collection' && label === 'Owned')) {
+                    btn.className = "filter-btn active whitespace-nowrap px-4 py-2 rounded-full text-sm font-medium bg-indigo-600 text-white transition-colors" + genreChip;
                 } else {
-                    btn.className = "filter-btn whitespace-nowrap px-4 py-2 rounded-full text-sm font-medium bg-slate-800 text-slate-300 transition-colors border border-slate-700";
+                    btn.className = "filter-btn whitespace-nowrap px-4 py-2 rounded-full text-sm font-medium bg-slate-800 text-slate-300 transition-colors border border-slate-700" + genreChip;
                 }
             });
         }
@@ -1057,9 +1087,9 @@
             
             let displayData = collectionData;
             if (currentFilter === 'Collection' || currentFilter === 'Wishlist') {
-                displayData = displayData.filter(row => row[11] === currentFilter); 
+                displayData = displayData.filter(row => (row[11] || 'Collection') === currentFilter); 
             } else if (currentFilter !== 'All') {
-                displayData = displayData.filter(row => row[9] === currentFilter); 
+                displayData = displayData.filter(row => String(row[9]) === currentFilter); 
             }
 
             if (searchTerm) {
@@ -1088,13 +1118,13 @@
 
                 card.innerHTML = `
                     <div class="relative pt-[100%]">
-                        <img src="${item.img}" loading="lazy" class="absolute inset-0 w-full h-full object-cover">
+                        <img src="${esc(item.img)}" loading="lazy" class="absolute inset-0 w-full h-full object-cover">
                         <div class="absolute inset-0 bg-gradient-to-t from-slate-900 to-transparent"></div>
-                        <span class="absolute top-2 right-2 ${badgeColor} text-white text-[9px] font-bold px-2 py-1 rounded shadow-md uppercase tracking-wider backdrop-blur-md">${item.status}</span>
+                        <span class="absolute top-2 right-2 ${badgeColor} text-white text-[9px] font-bold px-2 py-1 rounded shadow-md uppercase tracking-wider backdrop-blur-md">${esc(item.status)}</span>
                     </div>
                     <div class="p-3">
-                        <p class="font-bold text-sm truncate leading-tight">${item.album}</p>
-                        <p class="text-xs text-indigo-400 truncate mt-0.5">${item.artist}</p>
+                        <p class="font-bold text-sm truncate leading-tight">${esc(item.album)}</p>
+                        <p class="text-xs text-indigo-400 truncate mt-0.5">${esc(item.artist)}</p>
                     </div>
                 `;
                 grid.appendChild(card);
@@ -1109,20 +1139,20 @@
             document.getElementById('detail-artist').textContent = item.artist;
             document.getElementById('detail-vinyl-cond').textContent = item.vinylCond;
             document.getElementById('detail-sleeve-cond').textContent = item.sleeveCond;
-            document.getElementById('detail-notes').innerHTML = (!item.notes || item.notes.trim() === '') ? `<span class="italic text-slate-500">No notes added.</span>` : item.notes;
+            document.getElementById('detail-notes').innerHTML = String(item.notes).trim() === '' ? `<span class="italic text-slate-500">No notes added.</span>` : esc(item.notes);
             
             const badge = document.getElementById('detail-status');
             badge.textContent = item.status;
             badge.className = `inline-block px-2 py-1 rounded text-[10px] text-white font-bold uppercase tracking-wider mb-2 shadow ${item.status === 'Wishlist' ? 'bg-amber-500' : 'bg-indigo-600'}`;
 
             let tags = '';
-            if(item.year) tags += `<span class="px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-slate-300 shadow-sm">${item.year}</span>`;
-            if(item.genre && item.genre !== 'Unknown') tags += `<span class="px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-slate-300 shadow-sm">${item.genre}</span>`;
+            if(item.year) tags += `<span class="px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-slate-300 shadow-sm">${esc(item.year)}</span>`;
+            if(item.genre && item.genre !== 'Unknown') tags += `<span class="px-2 py-1 bg-slate-800 rounded-md border border-slate-700 text-slate-300 shadow-sm">${esc(item.genre)}</span>`;
             document.getElementById('detail-tags').innerHTML = tags;
 
             const linkContainer = document.getElementById('detail-discogs-container');
-            if (item.dUrl && item.dUrl.startsWith('http')) {
-                linkContainer.innerHTML = `<a href="${item.dUrl}" target="_blank" class="w-full py-3 bg-[#333333] hover:bg-[#111111] transition-colors rounded-xl font-medium text-sm flex items-center justify-center gap-2 shadow-lg border border-[#444444]"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.477 2 12c0 5.523 4.477 10 10 10 5.523 0 10-4.477 10-10C22 6.477 17.523 2 12 2zm0 14c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4zm0-6c-1.103 0-2 .897-2 2s.897 2 2 2 2-.897 2-2-.897-2-2-2z"/></svg>View on Discogs</a>`;
+            if (/^https?:\/\//i.test(String(item.dUrl))) {
+                linkContainer.innerHTML = `<a href="${esc(item.dUrl)}" target="_blank" rel="noopener noreferrer" class="w-full py-3 bg-[#333333] hover:bg-[#111111] transition-colors rounded-xl font-medium text-sm flex items-center justify-center gap-2 shadow-lg border border-[#444444]"><svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2C6.477 2 2 6.477 2 12c0 5.523 4.477 10 10 10 5.523 0 10-4.477 10-10C22 6.477 17.523 2 12 2zm0 14c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4zm0-6c-1.103 0-2 .897-2 2s.897 2 2 2 2-.897 2-2-.897-2-2-2z"/></svg>View on Discogs</a>`;
             } else { linkContainer.innerHTML = ''; }
 
             openModal('detail-modal');
